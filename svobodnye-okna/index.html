@@ -148,13 +148,13 @@ const DOCTORS=[
 },
 {
   id:'leonenko', name:'Леоненко Екатерина Витальевна',
-  bg:'assets/leonenko.jpg',
-  cut:{src:'assets/leonenko-cut.png', x:380, y:820},
-  x0:68, top:843, minTop:770, maxBottom:1425,
+  bg:'assets/leonenko.png',
+  cut:null,
+  x0:68, top:843, minTop:770, maxBottom:1600,
   panel:null,
   seg:{A:20, B:186, C:0, P:113, D:41.5},
-  date:{x:129, size:70, color:TEAL, maxRight:405,
-        pill:{x0:68, dTop:-20, h:101, padRight:44, fill:'#FBDFD0'}},
+  date:{x:112, size:70, color:TEAL, maxRight:550,
+        pill:{x0:68, dTop:-20, h:110, padRight:44, fill:'#FBDFD0'}},
   divider:null,
   rows:{cx:110, discR:41.5, discFill:'#FBDFD0', clockR:26, lw:3, clockColor:TEAL, hands:'430',
         textX:170, textOff:-32, size:71, color:TEAL}
@@ -184,6 +184,7 @@ const $=id=>document.getElementById(id);
 const cv=$('cv'), ctx=cv.getContext('2d');
 const say=(m,c)=>{$('status').textContent=m; $('status').className='status '+(c||'');};
 const cache={};
+const fontReady=document.fonts.load('100px PrataLocal');
 let times=['14:00','15:00'];
 
 DOCTORS.forEach((d,i)=>{const o=document.createElement('option');o.value=i;o.textContent=d.name;$('doc').appendChild(o);});
@@ -281,7 +282,9 @@ function roundRect(c,x,y,w,h,r){
 function metrics(text,size){
   ctx.font=size+'px PrataLocal';
   const m=ctx.measureText(text);
-  return {w:m.actualBoundingBoxLeft+m.actualBoundingBoxRight, left:m.actualBoundingBoxLeft, asc:m.actualBoundingBoxAscent};
+  const asc=m.actualBoundingBoxAscent;
+  return {w:m.actualBoundingBoxLeft+m.actualBoundingBoxRight, left:m.actualBoundingBoxLeft,
+          asc, h:asc+m.actualBoundingBoxDescent};
 }
 /* рисуем строку так, чтобы левый край чернил был в x, верх — в inkTop */
 function inkText(text,x,inkTop,size,color){
@@ -310,8 +313,15 @@ function calendar(cx,cy,w,h,lw,color){
 /* ============================== рендер =================================== */
 async function render(){
   const d=DOCTORS[+$('doc').value];
-  const bg=await load(d.bg);
-  const cut=d.cut? await load(d.cut.src) : null;
+  let bg,cut;
+  try{
+    [bg,cut]=await Promise.all([load(d.bg),d.cut?load(d.cut.src):null,fontReady]);
+  }catch(e){
+    if(d===DOCTORS[+$('doc').value]) say('Не удалось собрать сторис: '+e.message,'err');
+    return false;
+  }
+  // Пока загружался фон, пользователь мог выбрать другого врача.
+  if(d!==DOCTORS[+$('doc').value]) return false;
 
   const list=times.map(t=>t.trim()).filter(Boolean);
   if(!list.length) list.push('—');
@@ -361,12 +371,15 @@ async function render(){
   const D=d.date, full=metrics(dateStr,D.size*s);
   const inset = D.pill ? SX(D.x)-SX(D.pill.x0) : 0, base=SX(D.x)-inset;
   const k=Math.min(1,(SX(D.maxRight)-base)/(inset+full.w)), shrunk=k<0.995;
-  const size=D.size*s*k, dateX=base+inset*k, dateInk=dateTop+full.asc*(1-k)/2;
-  const mm=metrics(dateStr,size);
+  const size=D.size*s*k, dateX=base+inset*k, mm=metrics(dateStr,size);
+  let dateInk=dateTop+full.asc*(1-k)/2;
 
   if(D.pill){
     const p=D.pill, x=SX(p.x0), right=dateX+mm.w+p.padRight*s*k;
-    roundRect(ctx,x,dateTop+p.dTop*s,right-x,p.h*s,p.h*s/2);
+    const y=dateTop+p.dTop*s, h=p.h*s;
+    // Учитываем и нижние части букв, например в слове «августа».
+    dateInk=y+(h-mm.h)/2;
+    roundRect(ctx,x,y,right-x,h,h/2);
     ctx.fillStyle=p.fill; ctx.fill();
   }
   if(D.badge){
@@ -399,22 +412,23 @@ async function render(){
   if(s<0.995) notes.push('кегль '+Math.round(s*100)+'%');
   if(shrunk) notes.push('дата уменьшена до '+Math.round(k*100)+'%, чтобы не заехать на врача');
   $('fit').textContent = notes.length? 'Подгонка: '+notes.join(', ')+'.' : 'Макет как в исходнике.';
+  // Имя файла берём из отрисованного макета, даже если поля уже изменились.
+  return {d,dv};
 }
 
 /* ============================== экспорт ================================== */
-function fname(ext){
-  const d=DOCTORS[+$('doc').value], dv=new Date($('date').value+'T12:00:00');
+function fname({d,dv},ext){
   const p=n=>String(n).padStart(2,'0');
   return 'Окна_'+d.name.split(' ')[0]+'_'+p(dv.getDate())+'-'+p(dv.getMonth()+1)+'.'+ext;
 }
 function blob(type,q){ return new Promise(r=>cv.toBlob(r,type,q)); }
 async function save(type,ext,q){
   try{
-    await render();
-    const b=await blob(type,q), url=URL.createObjectURL(b), a=document.createElement('a');
-    a.href=url; a.download=fname(ext); document.body.appendChild(a); a.click(); a.remove();
+    const story=await render(); if(!story) return;
+    const name=fname(story,ext), b=await blob(type,q), url=URL.createObjectURL(b), a=document.createElement('a');
+    a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),30000);
-    say('Готово: '+fname(ext),'ok');
+    say('Готово: '+name,'ok');
   }catch(e){ say('Ошибка: '+e.message,'err'); }
 }
 $('png').addEventListener('click',()=>save('image/png','png'));
@@ -424,16 +438,15 @@ if(navigator.canShare&&navigator.share){
   $('share').style.display='';
   $('share').addEventListener('click',async()=>{
     try{
-      await render();
-      const b=await blob('image/jpeg',0.92);
-      const f=new File([b],fname('jpg'),{type:'image/jpeg'});
+      const story=await render(); if(!story) return;
+      const name=fname(story,'jpg'), b=await blob('image/jpeg',0.92);
+      const f=new File([b],name,{type:'image/jpeg'});
       if(navigator.canShare({files:[f]})){ await navigator.share({files:[f]}); say('Отправлено','ok'); }
     }catch(e){ if(e.name!=='AbortError') say('Ошибка: '+e.message,'err'); }
   });
 }
 
-document.fonts.load('100px PrataLocal').then(()=>document.fonts.ready).then(render)
-  .catch(e=>say('Не загрузился шрифт: '+e.message,'err'));
+render();
 </script>
 </body>
 </html>
